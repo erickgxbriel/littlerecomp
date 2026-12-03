@@ -1,6 +1,6 @@
 # LittleRecomp — *Scarface: The World Is Yours* (Android ARM64 Port)
 
-`v0.4.0-beta` | [Leia em Português (BR)](README.pt-BR.md) | [Credits & Attribution](CREDITS.md)
+`v0.5.0-beta` | [Leia em Português (BR)](README.pt-BR.md) | [Credits & Attribution](CREDITS.md)
 
 **LittleRecomp** ([github.com/erickgxbriel/littlerecomp](https://github.com/erickgxbriel/littlerecomp)) is an unofficial native **Android (`arm64-v8a`) + Vulkan 1.1 TBDR** port of **[efm-games/scarface-recomp](https://github.com/efm-games/scarface-recomp)** (static recompilation of the Original Xbox version of *Scarface: The World Is Yours*).
 

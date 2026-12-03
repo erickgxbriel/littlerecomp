@@ -90,7 +90,7 @@ std::vector<Range> StateRanges() {
     return {
         {At(s, &s.rs), At(s, &s.textures) - At(s, &s.rs)},  // simple goes by SendSimple
         {At(s, &s.index_buffer), At(s, &s.vs) - At(s, &s.index_buffer)},
-        {At(s, &s.vsc), At(s, &s.rt) - At(s, &s.vsc)},
+        {At(s, &s.psc), At(s, &s.rt) - At(s, &s.psc)},
         {At(s, &s.scissor_count), At(s, &s.transforms) - At(s, &s.scissor_count)},
         {At(s, &s.transforms[2]), 2 * sizeof(s.transforms[0])},
         {At(s, &s.transforms[16]), 4 * sizeof(s.transforms[0])},
@@ -367,12 +367,26 @@ private:
         }
     }
 
+    void SendVsc(const State& s) {
+        static_assert(sizeof(State::vsc) == 48 * kVscPiece * sizeof(s.vsc[0]));
+        if (!g_vsc_tracked) {
+            DeltaRange({At(s, &s.vsc), sizeof(s.vsc)}, reinterpret_cast<const uint8_t*>(&s));
+            return;
+        }
+        for (uint64_t bits = g_vsc_dirty; bits; bits &= bits - 1) {
+            size_t first = size_t(std::countr_zero(bits)) * kVscPiece;
+            Delta(&sent_.vsc[first], &s.vsc[first], kVscPiece * sizeof(s.vsc[0]));
+        }
+        g_vsc_dirty = 0;
+    }
+
     // what changed since the last command, in 64 byte pieces
     void SendState(const State& s) {
         const uint8_t* now = reinterpret_cast<const uint8_t*>(&s);
         Cmd c{Op::State};
         size_t first = cur_->bytes.size();
         SendSimple(s);
+        SendVsc(s);
         for (const Range& r : ranges_) DeltaRange(r, now);
         std::array<uint32_t, 4> textures;
         for (size_t i = 0; i < 4; i++) textures[i] = Header(s.textures[i]);

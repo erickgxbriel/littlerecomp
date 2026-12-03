@@ -17,6 +17,12 @@
 #include "audio/oboe_control.h"
 #include "core/log.h"
 
+#ifdef __ANDROID__
+namespace cpu_affinity {
+void PinBackgroundThreadFromRuntime(const char* role);
+}
+#endif
+
 namespace audio {
 
 namespace {
@@ -166,6 +172,9 @@ AudioStats GetStats() {
 void StartOutput(std::function<void(float*, uint32_t)> render) {
     std::thread([render = std::move(render)]() {
         pthread_setname_np(pthread_self(), "audio_mix");
+#ifdef __ANDROID__
+        ::cpu_affinity::PinBackgroundThreadFromRuntime("audio_mix");
+#endif
         OpenStream();
 
         std::vector<float> tmp(size_t(kChunkFrames) * 2);

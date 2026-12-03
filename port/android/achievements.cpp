@@ -459,6 +459,12 @@ void Poll() {
         (s.rep_level >= 2 || s.kills >= 10 || s.clean_cash >= 50000.0 ||
          s.dirty_cash >= 50000.0 || s.total_balls >= 10000.0 || s.game_time >= 120.0);
 
+    // Do not unlock achievements on the title/main menu before gameplay actually starts.
+    if (s.game_time <= 1.0 && !existing_progress) {
+        g_prev_in_miami = s.in_miami;
+        return;
+    }
+
     bool silent_pass = false;
     if (!g_initial_sync_done) {
         g_initial_sync_done = true;
@@ -534,9 +540,32 @@ void DrawToast(float view_w, float view_h) {
     ImDrawList* dl = ImGui::GetForegroundDrawList();
     if (!dl) return;
 
+    ImFont* font = ImGui::GetFont();
     const float font_h = ImGui::GetFontSize();
-    const float w = std::clamp(view_w * 0.34f, 380.0f, 580.0f);
-    const float h = font_h * 3.1f + 22.0f;
+    const float pad_x = std::max(14.0f, font_h * 0.65f);
+    const float pad_y = std::max(10.0f, font_h * 0.45f);
+    const float icon_area = font_h * 3.1f + 16.0f;
+
+    char hdr[160];
+    std::snprintf(hdr, sizeof(hdr), "%s  +%d pts%s",
+                  i18n::T(i18n::Str::AchToastHeader),
+                  g_toast_cur.points,
+                  g_toast_cur.hardcore ? " [HC]" : "");
+
+    const float max_box_w = std::min(view_w * 0.88f, std::max(480.0f, view_w * 0.52f));
+    const float min_box_w = std::min(view_w * 0.88f, 380.0f);
+    const float max_text_w = std::max(180.0f, max_box_w - icon_area - pad_x);
+
+    const ImVec2 sz_hdr = font->CalcTextSizeA(font_h, FLT_MAX, max_text_w, hdr);
+    const ImVec2 sz_title = font->CalcTextSizeA(font_h, FLT_MAX, max_text_w, g_toast_cur.title.c_str());
+    const ImVec2 sz_desc = font->CalcTextSizeA(font_h, FLT_MAX, max_text_w, g_toast_cur.desc.c_str());
+
+    const float text_w = std::max({sz_hdr.x, sz_title.x, sz_desc.x});
+    const float w = std::clamp(icon_area + text_w + pad_x, min_box_w, max_box_w);
+    const float line_gap = std::max(3.0f, font_h * 0.14f);
+    const float content_h = sz_hdr.y + line_gap + sz_title.y + line_gap + sz_desc.y;
+    const float h = std::max(icon_area, pad_y * 2.0f + content_h);
+
     const float x0 = (view_w - w) * 0.5f;
     const float y_target = std::max(18.0f, view_h * 0.045f);
     const float y0 = -h + (h + y_target) * slide;
@@ -554,9 +583,9 @@ void DrawToast(float view_w, float view_h) {
     dl->AddRect(ImVec2(x0, y0), ImVec2(x1, y1), border, 10.0f, 0, 2.2f);
 
     // Vector trophy icon on the left
-    const float icx = x0 + h * 0.48f;
+    const float icx = x0 + icon_area * 0.50f;
     const float icy = y0 + h * 0.50f;
-    const float ir = h * 0.28f;
+    const float ir = std::min(icon_area, h) * 0.28f;
     dl->AddCircleFilled(ImVec2(icx, icy), ir * 1.25f, IM_COL32(245, 199, 49, uint8_t(alpha * 0.16f)), 24);
     dl->AddCircle(ImVec2(icx, icy), ir * 1.25f, gold, 24, 1.8f);
     // Cup body + base
@@ -569,15 +598,11 @@ void DrawToast(float view_w, float view_h) {
     dl->AddRectFilled(ImVec2(icx - ir * 0.38f, icy + ir * 0.45f),
                       ImVec2(icx + ir * 0.38f, icy + ir * 0.62f), gold, 2.0f);
 
-    const float tx = x0 + h * 0.96f;
-    char hdr[160];
-    std::snprintf(hdr, sizeof(hdr), "%s  +%d pts%s",
-                  i18n::T(i18n::Str::AchToastHeader),
-                  g_toast_cur.points,
-                  g_toast_cur.hardcore ? " [HC]" : "");
-    dl->AddText(ImVec2(tx, y0 + 8.0f), gold, hdr);
-    dl->AddText(ImVec2(tx, y0 + 10.0f + font_h * 1.02f), white, g_toast_cur.title.c_str());
-    dl->AddText(ImVec2(tx, y0 + 12.0f + font_h * 2.04f), sub_col, g_toast_cur.desc.c_str());
+    const float tx = x0 + icon_area;
+    const float ty = y0 + (h - content_h) * 0.5f;
+    dl->AddText(font, font_h, ImVec2(tx, ty), gold, hdr, nullptr, max_text_w);
+    dl->AddText(font, font_h, ImVec2(tx, ty + sz_hdr.y + line_gap), white, g_toast_cur.title.c_str(), nullptr, max_text_w);
+    dl->AddText(font, font_h, ImVec2(tx, ty + sz_hdr.y + line_gap + sz_title.y + line_gap), sub_col, g_toast_cur.desc.c_str(), nullptr, max_text_w);
 }
 
 void DrawTab() {

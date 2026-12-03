@@ -42,6 +42,7 @@ target_include_directories(Scarface_code PRIVATE "${XBE_SDK_DIR}/runtime" "${GEN
 target_compile_definitions(Scarface_code PRIVATE X86_GAME_CODE)
 target_compile_options(Scarface_code PRIVATE
     -O2
+    -fno-math-errno
     -fno-strict-aliasing
     -fPIC
     -fsemantic-interposition

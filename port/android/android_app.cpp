@@ -2,6 +2,7 @@
 
 #include <sys/stat.h>
 #include <time.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <atomic>
@@ -505,7 +506,15 @@ void Pace() {
         cpu_affinity::PinGuestMainThread(AndroidSettings().pin_big_cores);
     }
 
+    static pid_t registered_tid = 0;
+    const pid_t cur_tid = gettid();
+    if (registered_tid != cur_tid) {
+        registered_tid = cur_tid;
+        adpf::RegisterGuestThread(cur_tid);
+    }
+
     static int64_t next_ns = 0;
+    static int64_t last_work_start_ns = 0;
     uint32_t cap = Get().experimental_60fps ? kExperimentalFps : 30u;
 
     auto now_ns = []() -> int64_t {
@@ -515,13 +524,18 @@ void Pace() {
     };
 
     int64_t now = now_ns();
+    if (last_work_start_ns > 0) {
+        adpf::ReportFrameWorkNs(now - last_work_start_ns);
+    }
     if (!cap) {
         next_ns = 0;
+        last_work_start_ns = now;
         return;
     }
     const int64_t period = 1000000000ll / int64_t(cap);
     if (next_ns == 0 || now >= next_ns) {
         next_ns = now + period;
+        last_work_start_ns = now;
         return;
     }
     if (next_ns > now + period) next_ns = now + period;
@@ -532,6 +546,7 @@ void Pace() {
     }
     while (now_ns() < next_ns) std::this_thread::yield();
     next_ns += period;
+    last_work_start_ns = now_ns();
 }
 
 bool FindGameAndroid(std::string& out_path) {

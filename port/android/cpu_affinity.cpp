@@ -28,6 +28,7 @@ struct CpuInfo {
 std::once_flag g_init_once;
 std::vector<int> g_online_cores;
 std::vector<int> g_big_cores;
+std::vector<int> g_bg_cores;
 int g_guest_core = -1;
 int g_render_core = -1;
 uint64_t g_max_khz = 0;
@@ -130,6 +131,13 @@ void ProbeTopology() {
         g_render_core = g_big_cores.size() >= 2 ? g_big_cores[1] : g_big_cores[0];
     }
 
+    g_bg_cores.clear();
+    for (int id : g_online_cores) {
+        if (id != g_guest_core && id != g_render_core) {
+            g_bg_cores.push_back(id);
+        }
+    }
+
     LOGR("cpu_affinity: detected %s", FormatSummaryUnlocked().c_str());
 }
 
@@ -177,9 +185,21 @@ bool PinGuestMainThread(bool enabled) { return PinRole(g_guest_core, enabled, "g
 
 bool PinRenderThread(bool enabled) { return PinRole(g_render_core, enabled, "render"); }
 
+bool PinBackgroundThread(const char* role) {
+    Init();
+    if (!g_heterogeneous || g_bg_cores.empty()) return false;
+    return ApplyMask(g_bg_cores, role ? role : "bg");
+}
+
 void PinGuestMainThreadFromRuntime() { PinGuestMainThread(app::AndroidSettings().pin_big_cores); }
 
 void PinRenderThreadFromRuntime() { PinRenderThread(app::AndroidSettings().pin_big_cores); }
+
+void PinBackgroundThreadFromRuntime(const char* role) {
+    if (app::AndroidSettings().pin_big_cores) {
+        PinBackgroundThread(role);
+    }
+}
 
 static std::atomic<bool> g_render_repin{false};
 void RequestRepinRender() { g_render_repin.store(true, std::memory_order_release); }

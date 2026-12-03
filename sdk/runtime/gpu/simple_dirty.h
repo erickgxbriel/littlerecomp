@@ -18,4 +18,14 @@ inline void MarkSimple(uint32_t index) {
 
 inline void MarkAllSimple() { g_simple_dirty = {~0ull, ~0ull}; }
 
+constexpr uint32_t kVscPiece = 4;  // 4 float4s = 64 bytes
+inline uint64_t g_vsc_dirty = (1ull << 48) - 1;
+inline bool g_vsc_tracked = false;
+
+inline void MarkVsc(uint32_t reg) {
+    if (reg < 192) g_vsc_dirty |= 1ull << (reg / kVscPiece);
+}
+
+inline void MarkAllVsc() { g_vsc_dirty = (1ull << 48) - 1; }
+
 }  // namespace gpu

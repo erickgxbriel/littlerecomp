@@ -62,4 +62,5 @@ void ToggleOverlay() {}
 namespace cpu_affinity {
 void PinGuestMainThreadFromRuntime() {}
 void PinRenderThreadFromRuntime() {}
+void PinBackgroundThreadFromRuntime(const char*) {}
 }  // namespace cpu_affinity

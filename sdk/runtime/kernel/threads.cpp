@@ -16,6 +16,7 @@
 #ifdef __ANDROID__
 namespace cpu_affinity {
 void PinGuestMainThreadFromRuntime();
+void PinBackgroundThreadFromRuntime(const char* role);
 }
 #endif
 
@@ -171,8 +172,10 @@ void StartThread(ThreadRef t) {
         std::snprintf(name, sizeof(name), "guest %X", t->id);
         NameHostThread(name);
 #ifdef __ANDROID__
-        if (t->id == 0x10) {
+        if (t->id == 0x10 || t->id == 0x14) {
             cpu_affinity::PinGuestMainThreadFromRuntime();
+        } else {
+            cpu_affinity::PinBackgroundThreadFromRuntime(name);
         }
 #endif
         X86Context ctx;
@@ -210,6 +213,9 @@ void StartHostThread(const char* name, std::function<void(X86Context&)> fn) {
     Spawn([t, fn, n] {
         t_current = t;
         NameHostThread(n.c_str());
+#ifdef __ANDROID__
+        cpu_affinity::PinBackgroundThreadFromRuntime(n.c_str());
+#endif
         X86Context ctx;
         InitContext(*t, ctx);
         fn(ctx);

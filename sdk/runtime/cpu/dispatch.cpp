@@ -51,9 +51,9 @@
 
 namespace {
 
-std::vector<X86Func*> g_table;  // one slot per code byte
-std::vector<bool> g_continuation;
-uint32_t g_lo = 0, g_hi = 0;
+std::vector<uintptr_t> g_table_raw;  // bit 0 = continuation flag, upper bits = X86Func*
+const uintptr_t* g_table_ptr = nullptr;
+uint32_t g_lo = 0, g_hi = 0, g_span = 0;
 #ifdef _WIN32
 // the recompiled code's tables, exported by the game code DLL
 const X86FuncMapping* g_mappings = nullptr;
@@ -114,18 +114,22 @@ void Init() {
     hle::ResolveSymbols(X86Symbols);
 #endif
 #endif
-    g_table.assign(g_hi - g_lo, nullptr);
+    g_span = g_hi - g_lo;
+    g_table_raw.assign(g_span, 0);
     size_t n = 0;
     for (const X86FuncMapping* m = g_mappings; m->host; m++, n++)
-        if (m->guest >= g_lo && m->guest < g_hi) g_table[m->guest - g_lo] = m->host;
-    g_continuation.assign(g_hi - g_lo, false);
+        if (m->guest >= g_lo && m->guest < g_hi)
+            g_table_raw[m->guest - g_lo] = reinterpret_cast<uintptr_t>(m->host);
     for (const uint32_t* c = g_continuations; *c; c++)
-        if (*c >= g_lo && *c < g_hi) g_continuation[*c - g_lo] = true;
+        if (*c >= g_lo && *c < g_hi) g_table_raw[*c - g_lo] |= uintptr_t(1);
+    g_table_ptr = g_table_raw.data();
     LOGI("dispatch: %zu functions over %08X..%08X", n, g_lo, g_hi);
 }
 
 X86Func* Find(uint32_t guest) {
-    if (guest >= g_lo && guest < g_hi) return g_table[guest - g_lo];
+    const uint32_t off = guest - g_lo;
+    if (__builtin_expect(off < g_span, 1))
+        return reinterpret_cast<X86Func*>(g_table_ptr[off] & ~uintptr_t(1));
     return nullptr;
 }
 
@@ -148,10 +152,14 @@ uint32_t KernelThunkAddress(uint32_t ordinal) { return kKernelThunkBase + ordina
 
 void x86_icall(X86Context& ctx, uint8_t* base, uint32_t target) {
     ctx.last_icall = target;
-    if (target >= g_lo && target < g_hi && g_continuation[target - g_lo]) throw X86Resume{target, ctx.esp};
-    if (X86Func* f = dispatch::Find(target)) {
-        f(ctx, base);
-        return;
+    const uint32_t off = target - g_lo;
+    if (__builtin_expect(off < g_span, 1)) {
+        const uintptr_t entry = g_table_ptr[off];
+        if (__builtin_expect((entry & 1u) == 0 && entry != 0, 1)) {
+            reinterpret_cast<X86Func*>(entry)(ctx, base);
+            return;
+        }
+        if (entry & 1u) throw X86Resume{target, ctx.esp};
     }
     if (target >= kKernelThunkBase && target < kKernelThunkBase + 400 * 4) {
         x86_kernel(ctx, base, (target - kKernelThunkBase) / 4);

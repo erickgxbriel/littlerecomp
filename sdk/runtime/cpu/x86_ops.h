@@ -266,11 +266,39 @@ inline void x86_rep_movs(X86Context& ctx, uint8_t* base, uint32_t w) {
 inline void x86_rep_stos(X86Context& ctx, uint8_t* base, uint32_t w) {
     uint32_t n = ctx.ecx;
     if (!n) return;
-    if (!ctx.df && w == 1) {
-        std::memset(base + ctx.edi, uint8_t(ctx.eax), n);
-        ctx.edi += n;
-        ctx.ecx = 0;
-        return;
+    if (!ctx.df) {
+        if (w == 1) {
+            std::memset(base + ctx.edi, uint8_t(ctx.eax), n);
+            ctx.edi += n;
+            ctx.ecx = 0;
+            return;
+        }
+        if (w == 4) {
+            const uint32_t v = ctx.eax;
+            const uint32_t bytes = n * 4u;
+            if (v == 0 || ((v & 0xFFu) * 0x01010101u == v)) {
+                std::memset(base + ctx.edi, int(v & 0xFFu), bytes);
+            } else {
+                x86_u32u* dst = reinterpret_cast<x86_u32u*>(base + ctx.edi);
+                for (uint32_t i = 0; i < n; ++i) dst[i] = v;
+            }
+            ctx.edi += bytes;
+            ctx.ecx = 0;
+            return;
+        }
+        if (w == 2) {
+            const uint16_t v = uint16_t(ctx.eax);
+            const uint32_t bytes = n * 2u;
+            if (v == 0 || ((v & 0xFFu) * 0x0101u == v)) {
+                std::memset(base + ctx.edi, int(v & 0xFFu), bytes);
+            } else {
+                x86_u16u* dst = reinterpret_cast<x86_u16u*>(base + ctx.edi);
+                for (uint32_t i = 0; i < n; ++i) dst[i] = v;
+            }
+            ctx.edi += bytes;
+            ctx.ecx = 0;
+            return;
+        }
     }
     int32_t d = ctx.df ? -int32_t(w) : int32_t(w);
     uint32_t v = ctx.eax;

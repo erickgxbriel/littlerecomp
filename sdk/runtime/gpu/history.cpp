@@ -98,6 +98,9 @@ void Format(char* buf, size_t n, uint64_t seq, const Entry& e) {
 }  // namespace
 
 void RecordWrite(uint32_t kind, uint32_t index, uint32_t from, uint32_t to, uint32_t pc) {
+#ifdef __ANDROID__
+    if (!Tracing()) return;
+#endif
     std::lock_guard<std::mutex> lock(g_lock);
     g_ring.push_back({kind, index, from, to, pc});
     if (g_ring.size() > kKeep) g_ring.pop_front();

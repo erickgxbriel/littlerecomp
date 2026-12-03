@@ -403,9 +403,8 @@ inline uint64_t Mix64(uint64_t h, uint64_t v) {
     return h ^ (h >> 27);
 }
 
-uint64_t MemSig(uint32_t data, uint32_t total) {
-    const uint8_t* p = static_cast<const uint8_t*>(kernel::HostPtr(data));
-    uint64_t sig = 0xcbf29ce484222325ull ^ total;
+uint64_t HashFast64(const uint8_t* p, uint32_t total, uint64_t seed = 0xcbf29ce484222325ull) {
+    uint64_t sig = seed ^ total;
     if (total == 0) return sig;
     if (total <= kSigWholeMax) {
         uint32_t off = 0;
@@ -430,6 +429,11 @@ uint64_t MemSig(uint32_t data, uint32_t total) {
         sig = Mix64(sig, w0 ^ (w1 * 0x9e3779b185ebca87ull));
     }
     return sig;
+}
+
+uint64_t MemSig(uint32_t data, uint32_t total) {
+    const uint8_t* p = static_cast<const uint8_t*>(kernel::HostPtr(data));
+    return HashFast64(p, total);
 }
 
 bool Changed(const Target& t) {
@@ -1870,7 +1874,8 @@ void VulkanBackend::ReleaseTarget(Target& t) {
 
 bool VulkanBackend::CreateTargetResources(Target& t) {
     const bool is_aux = native_aux_rt_ && (t.gw < guest_w_ || t.gh < guest_h_);
-    const float aux_cap = half_aux_rt_ ? 0.5f : 1.0f;
+    const bool is_small_glow = is_aux && (t.gw <= guest_w_ / 2u && t.gh <= guest_h_ / 2u);
+    const float aux_cap = (half_aux_rt_ && is_small_glow) ? 0.5f : 1.0f;
     const float eff_scale = is_aux ? std::min(aux_cap, scale_) : scale_;
     t.w = std::max(is_aux ? 32u : 1u, uint32_t(std::lround(t.gw * eff_scale)));
     t.h = std::max(is_aux ? 32u : 1u, uint32_t(std::lround(t.gh * eff_scale)));
@@ -3276,15 +3281,7 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
             if (can_cache_vb && raw_bytes > 0 && a.buffers[i].src &&
                 cf.stream_used + bytes + 64 <= kStreamRingSize) {
                 uint64_t vh = uint64_t(uintptr_t(a.buffers[i].src)) ^ (uint64_t(raw_bytes) << 33);
-                if (raw_bytes <= 65536u) {
-                    vh = Hash(a.buffers[i].src, raw_bytes, vh);
-                } else {
-                    const uint8_t* p = a.buffers[i].src;
-                    for (uint32_t si = 0; si < 16u; ++si) {
-                        uint32_t so = uint32_t(uint64_t(raw_bytes - 64u) * si / 15u);
-                        vh = Hash(p + so, 64u, vh);
-                    }
-                }
+                vh = HashFast64(a.buffers[i].src, raw_bytes, vh);
                 auto vbit = cf.vb_cache.find(vh);
                 if (vbit != cf.vb_cache.end()) {
                     vbufs[i] = cf.stream_buf;
@@ -3866,9 +3863,10 @@ void VulkanBackend::PollReports() {
         return;
     }
     // If guest is idle/spinning on a report still sitting in the unsubmitted command buffer,
-    // kick it to the GPU after ~4 ms of queue idleness so it can never deadlock.
+    // kick it to the GPU after ~12 ms (~24 ms if mid-RenderPass) so TBDR passes aren't broken prematurely.
     if (reports_.front().serial == next_serial_ && CurFrame().cmd != VK_NULL_HANDLE) {
-        if (++report_idle_polls_ >= 4u) {
+        const uint32_t kick_polls = in_rp_ ? 24u : 12u;
+        if (++report_idle_polls_ >= kick_polls) {
             report_idle_polls_ = 0;
             SubmitCurrent(false);
         }
@@ -3953,7 +3951,6 @@ void VulkanBackend::Present(const Surface& front) {
     last_present_tp_ = now;
     stall_logged_ = false;
     uint64_t p_ns = uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(now - p_t0).count());
-    adpf::ReportFrameWorkNs(int64_t(p_ns));
     uint64_t w_ns = sec_wait_ns_ - wait_before;
     if (p_ns > w_ns) sec_cpu_ns_ += (p_ns - w_ns);
     double el = std::chrono::duration<double>(now - fps_t_).count();
