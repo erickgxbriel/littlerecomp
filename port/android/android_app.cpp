@@ -1,5 +1,7 @@
 #include "android_app.h"
 
+#include <sys/auxv.h>
+#include <sys/prctl.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -502,6 +504,12 @@ bool OverlayOpen() { return g_overlay_open.load(std::memory_order_acquire); }
 void ToggleOverlay() { g_overlay_open.store(!g_overlay_open.load(std::memory_order_acquire), std::memory_order_release); }
 
 void Pace() {
+    static bool slack_set = false;
+    if (!slack_set) {
+        slack_set = true;
+        prctl(PR_SET_TIMERSLACK, 1, 0, 0, 0);
+    }
+
     if (g_repin_guest.exchange(false, std::memory_order_acquire)) {
         cpu_affinity::PinGuestMainThread(AndroidSettings().pin_big_cores);
     }
@@ -544,7 +552,20 @@ void Pace() {
         struct timespec req{sleep_target / 1000000000ll, sleep_target % 1000000000ll};
         clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &req, nullptr);
     }
-    while (now_ns() < next_ns) std::this_thread::yield();
+#if defined(__aarch64__) && defined(__linux__)
+    static const bool has_evt_wfe = (getauxval(AT_HWCAP) & HWCAP_EVTSTRM) != 0;
+#endif
+    while (true) {
+        int64_t cur = now_ns();
+        if (cur >= next_ns) break;
+#if defined(__aarch64__) && defined(__linux__)
+        if (has_evt_wfe && (next_ns - cur) > 80000ll) {
+            __asm__ __volatile__("wfe" ::: "memory");
+            continue;
+        }
+#endif
+        std::this_thread::yield();
+    }
     next_ns += period;
     last_work_start_ns = now_ns();
 }

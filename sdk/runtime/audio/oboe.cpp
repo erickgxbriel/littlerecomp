@@ -18,6 +18,7 @@
 #include "core/log.h"
 
 #ifdef __ANDROID__
+#include <sys/resource.h>
 namespace cpu_affinity {
 void PinBackgroundThreadFromRuntime(const char* role);
 }
@@ -49,6 +50,11 @@ std::atomic<bool> g_open{false};
 class OboeCallback final : public oboe::AudioStreamDataCallback, public oboe::AudioStreamErrorCallback {
 public:
     oboe::DataCallbackResult onAudioReady(oboe::AudioStream*, void* audio_data, int32_t num_frames) override {
+#ifdef __ANDROID__
+        if (!prio_set_.exchange(true, std::memory_order_relaxed)) {
+            setpriority(PRIO_PROCESS, 0, -16);
+        }
+#endif
         float* out = static_cast<float*>(audio_data);
         if (num_frames <= 0) return oboe::DataCallbackResult::Continue;
 
@@ -87,6 +93,11 @@ public:
         g_open.store(false, std::memory_order_release);
         g_reopen.store(true, std::memory_order_release);
     }
+
+private:
+#ifdef __ANDROID__
+    std::atomic<bool> prio_set_{false};
+#endif
 };
 
 OboeCallback g_callback;

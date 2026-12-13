@@ -8,8 +8,10 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <malloc.h>
 #include <memory>
 #include <string>
+#include <sys/prctl.h>
 #include <thread>
 #include <unistd.h>
 #include <vector>
@@ -416,7 +418,10 @@ void LaunchGameBootAsync() {
         }
 
         app::SetStatusStage(i18n::T(i18n::Str::StatusRunningBeta), false, true);
-        LOGR("boot: Scarface guest running cleanly on ARM64 (v0.4.0-beta)");
+#ifdef M_PURGE
+        mallopt(M_PURGE, 0);
+#endif
+        LOGR("boot: Scarface guest running cleanly on ARM64 (v0.6.0-beta)");
         g_boot_in_flight.store(false);
     }).detach();
 }
@@ -484,6 +489,10 @@ void LoadUiFont(ImGuiIO& io, float scale) {
 }  // namespace
 
 int main(int, char**) {
+    prctl(PR_SET_TIMERSLACK, 1, 0, 0, 0);
+#ifdef M_BIONIC_SET_HEAP_TAGGING_LEVEL
+    mallopt(M_BIONIC_SET_HEAP_TAGGING_LEVEL, M_HEAP_TAGGING_LEVEL_NONE);
+#endif
     InstallCrashHandlers();
 
     SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
@@ -498,7 +507,7 @@ int main(int, char**) {
     app::SetStorageDir(storage);
 
     logx::Init((app::ExeDir() / "logs").string(), app::kGame.log);
-    LOGR("LittleRecomp v0.4.0-beta starting, storage=%s", app::ExeDir().string().c_str());
+    LOGR("LittleRecomp v0.6.0-beta starting, storage=%s", app::ExeDir().string().c_str());
 
     adpf::Init();
     cpu_affinity::Init();
@@ -584,12 +593,22 @@ int main(int, char**) {
                 audio::SetPaused(false);
                 continue;
             }
+            if (e.type == SDL_EVENT_WINDOW_RESTORED || e.type == SDL_EVENT_WINDOW_SHOWN ||
+                e.type == SDL_EVENT_WINDOW_FOCUS_GAINED) {
+                if (vk.IsSuspended() || vk.NeedsResume()) {
+                    vk.Resume(window);
+                }
+            }
             if (e.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED || e.type == SDL_EVENT_WINDOW_RESIZED) {
                 int w = 0, h = 0;
                 SDL_GetWindowSizeInPixels(window, &w, &h);
                 if (w > 0 && h > 0) {
                     app::SetDesktopSize(uint32_t(w), uint32_t(h));
-                    vk.NotifyResized();
+                    if (vk.IsSuspended() || vk.NeedsResume()) {
+                        vk.Resume(window);
+                    } else {
+                        vk.NotifyResized();
+                    }
                 }
             }
             if (e.type == SDL_EVENT_GAMEPAD_ADDED) {
@@ -639,12 +658,12 @@ int main(int, char**) {
             last_ach_poll = now;
         }
 
-        if (app::ConsumeRetryRequest()) {
+        if (!vk.IsSuspended() && !vk.NeedsResume() && !g_boot_in_flight.load() && app::ConsumeRetryRequest()) {
             LaunchGameBootAsync();
         }
 
         const bool ui_active = app::OverlayOpen() || !app::GetStatus().game_booted || touch::IsActive() || touch::IsEditing() || had_ui_event;
-        vk.RenderFrame([&] {
+        const bool rendered = vk.RenderFrame([&] {
             ImGui_ImplSDL3_NewFrame();
             ImGui::NewFrame();
 
@@ -657,6 +676,9 @@ int main(int, char**) {
             app::DrawAndroidOverlay(float(vk.Width()), float(vk.Height()), ImGui::GetIO().Framerate);
             achievements::DrawToast(float(vk.Width()), float(vk.Height()));
         }, ui_active);
+        if (!rendered) {
+            SDL_Delay(16);
+        }
     }
 
     achievements::Save();

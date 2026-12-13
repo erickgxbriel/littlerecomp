@@ -28,6 +28,7 @@ using FnHintGetMgr = APerformanceHintManager* (*)();
 using FnHintCreateSession = APerformanceHintSession* (*)(APerformanceHintManager*, const int32_t*, size_t, int64_t);
 using FnHintUpdateTarget = int (*)(APerformanceHintSession*, int64_t);
 using FnHintReportActual = int (*)(APerformanceHintSession*, int64_t);
+using FnHintSetThreads = int (*)(APerformanceHintSession*, const int32_t*, size_t);
 using FnHintCloseSession = void (*)(APerformanceHintSession*);
 
 using FnThermalAcquire = AThermalManager* (*)();
@@ -40,6 +41,7 @@ FnHintGetMgr g_fn_hint_mgr = nullptr;
 FnHintCreateSession g_fn_hint_create = nullptr;
 FnHintUpdateTarget g_fn_hint_target = nullptr;
 FnHintReportActual g_fn_hint_report = nullptr;
+FnHintSetThreads g_fn_hint_set_threads = nullptr;
 FnHintCloseSession g_fn_hint_close = nullptr;
 
 FnThermalAcquire g_fn_therm_acquire = nullptr;
@@ -135,6 +137,11 @@ void RebuildHintSessionLocked() {
     if (g_render_tid > 0 && g_render_tid != g_guest_tid) tids[count++] = g_render_tid;
     if (count == 0) return;
 
+    if (g_hint_session && g_fn_hint_set_threads && g_fn_hint_set_threads(g_hint_session, tids, count) == 0) {
+        LOGR("adpf: APerformanceHint_setThreads updated (threads=%zu)", count);
+        return;
+    }
+
     if (g_hint_session && g_fn_hint_close) {
         g_fn_hint_close(g_hint_session);
         g_hint_session = nullptr;
@@ -158,6 +165,7 @@ void Init() {
         g_fn_hint_create = reinterpret_cast<FnHintCreateSession>(dlsym(g_libandroid, "APerformanceHint_createSession"));
         g_fn_hint_target = reinterpret_cast<FnHintUpdateTarget>(dlsym(g_libandroid, "APerformanceHint_updateTargetWorkDuration"));
         g_fn_hint_report = reinterpret_cast<FnHintReportActual>(dlsym(g_libandroid, "APerformanceHint_reportActualWorkDuration"));
+        g_fn_hint_set_threads = reinterpret_cast<FnHintSetThreads>(dlsym(g_libandroid, "APerformanceHint_setThreads"));
         g_fn_hint_close = reinterpret_cast<FnHintCloseSession>(dlsym(g_libandroid, "APerformanceHint_closeSession"));
 
         g_fn_therm_acquire = reinterpret_cast<FnThermalAcquire>(dlsym(g_libandroid, "AThermal_acquireManager"));

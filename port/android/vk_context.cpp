@@ -7,12 +7,16 @@
 #include <fstream>
 #include <vector>
 
+#include <pthread.h>
+#include <sys/resource.h>
+
 #include <SDL3/SDL_vulkan.h>
 #include <imgui.h>
 #include <backends/imgui_impl_vulkan.h>
 
 #include "android_app.h"
 #include "core/log.h"
+#include "cpu_affinity.h"
 
 namespace vk {
 
@@ -311,25 +315,59 @@ void Context::LoadPipelineCache() {
     }
 }
 
+void WritePipelineCacheBlob(const std::filesystem::path& cache_dir, const std::vector<uint8_t>& data) {
+    if (cache_dir.empty() || data.empty()) return;
+    std::error_code ec;
+    std::filesystem::create_directories(cache_dir, ec);
+    std::filesystem::path dst = cache_dir / "vk_pipeline_cache.bin";
+    std::filesystem::path tmp = dst;
+    tmp += ".tmp";
+    {
+        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+        if (!f) return;
+        f.write(reinterpret_cast<const char*>(data.data()), std::streamsize(data.size()));
+    }
+    std::filesystem::rename(tmp, dst, ec);
+    LOGR("vk: saved vk_pipeline_cache (%zu bytes)", data.size());
+}
+
 void Context::SaveCaches() {
+    if (save_thread_.joinable()) {
+        save_thread_.join();
+    }
     shader_cache_.FlushToDisk();
     if (device_ == VK_NULL_HANDLE || pipeline_cache_ == VK_NULL_HANDLE || cache_dir_.empty()) return;
     size_t sz = 0;
     if (vkGetPipelineCacheData(device_, pipeline_cache_, &sz, nullptr) != VK_SUCCESS || sz == 0) return;
     std::vector<uint8_t> data(sz);
     if (vkGetPipelineCacheData(device_, pipeline_cache_, &sz, data.data()) != VK_SUCCESS || sz == 0) return;
-    std::error_code ec;
-    std::filesystem::create_directories(cache_dir_, ec);
-    std::filesystem::path dst = cache_dir_ / "vk_pipeline_cache.bin";
-    std::filesystem::path tmp = dst;
-    tmp += ".tmp";
-    {
-        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
-        if (!f) return;
-        f.write(reinterpret_cast<const char*>(data.data()), std::streamsize(sz));
+    data.resize(sz);
+    WritePipelineCacheBlob(cache_dir_, data);
+}
+
+void Context::SaveCachesAsync() {
+    if (device_ == VK_NULL_HANDLE || cache_dir_.empty()) return;
+    if (save_in_flight_.exchange(true, std::memory_order_acq_rel)) return;
+    if (save_thread_.joinable()) {
+        save_thread_.join();
     }
-    std::filesystem::rename(tmp, dst, ec);
-    LOGR("vk: saved vk_pipeline_cache (%zu bytes)", sz);
+    save_thread_ = std::thread([this]() {
+        pthread_setname_np(pthread_self(), "cache_save");
+        setpriority(PRIO_PROCESS, 0, 10);
+        cpu_affinity::PinBackgroundThreadFromRuntime("cache_save");
+        shader_cache_.FlushToDisk();
+        if (device_ != VK_NULL_HANDLE && pipeline_cache_ != VK_NULL_HANDLE && !cache_dir_.empty()) {
+            size_t sz = 0;
+            if (vkGetPipelineCacheData(device_, pipeline_cache_, &sz, nullptr) == VK_SUCCESS && sz > 0) {
+                std::vector<uint8_t> data(sz);
+                if (vkGetPipelineCacheData(device_, pipeline_cache_, &sz, data.data()) == VK_SUCCESS && sz > 0) {
+                    data.resize(sz);
+                    WritePipelineCacheBlob(cache_dir_, data);
+                }
+            }
+        }
+        save_in_flight_.store(false, std::memory_order_release);
+    });
 }
 
 int Context::BeginPublishSlot(uint32_t width, uint32_t height, MailboxFrame*& out_slot) {
@@ -476,6 +514,9 @@ bool Context::CreateSwapchain() {
     VkSurfaceCapabilitiesKHR caps{};
     if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physical_, surface_, &caps) != VK_SUCCESS) {
         LOGE("vk: vkGetPhysicalDeviceSurfaceCapabilitiesKHR failed");
+        return false;
+    }
+    if (caps.currentExtent.width == 0 || caps.currentExtent.height == 0) {
         return false;
     }
 
@@ -736,6 +777,7 @@ bool Context::RecreateSwapchain() {
 void Context::NotifyResized() { needs_recreate_ = true; }
 
 bool Context::Suspend() {
+    resume_pending_ = false;
     if (suspended_) return true;
     suspended_ = true;
     WaitIdle();
@@ -749,18 +791,36 @@ bool Context::Suspend() {
 }
 
 bool Context::Resume(SDL_Window* window) {
-    window_ = window;
-    if (!suspended_) return true;
-    if (!SDL_Vulkan_CreateSurface(window_, instance_, nullptr, &surface_)) {
-        LOGE("vk: Resume SDL_Vulkan_CreateSurface failed: %s", SDL_GetError());
-        return false;
+    if (window) window_ = window;
+    if (!suspended_ && swapchain_ != VK_NULL_HANDLE) {
+        resume_pending_ = false;
+        return true;
+    }
+    resume_pending_ = true;
+    if (device_ == VK_NULL_HANDLE || instance_ == VK_NULL_HANDLE || !window_) return false;
+    if (surface_ == VK_NULL_HANDLE) {
+        if (!SDL_Vulkan_CreateSurface(window_, instance_, nullptr, &surface_)) {
+            LOGW("vk: Resume SDL_Vulkan_CreateSurface deferred: %s", SDL_GetError());
+            return false;
+        }
     }
     suspended_ = false;
-    return RecreateSwapchain();
+    if (!RecreateSwapchain()) {
+        suspended_ = true;
+        needs_recreate_ = true;
+        return false;
+    }
+    resume_pending_ = false;
+    LOGR("vk: resumed swapchain %ux%u", extent_.width, extent_.height);
+    return true;
 }
 
 bool Context::RenderFrame(const std::function<void()>& build_imgui, bool ui_active) {
-    if (suspended_ || device_ == VK_NULL_HANDLE || swapchain_ == VK_NULL_HANDLE) return false;
+    if (device_ == VK_NULL_HANDLE) return false;
+    if (resume_pending_ || (!suspended_ && swapchain_ == VK_NULL_HANDLE)) {
+        if (!Resume(window_)) return false;
+    }
+    if (suspended_ || swapchain_ == VK_NULL_HANDLE) return false;
     if (app::Get().vsync != swapchain_vsync_ ||
         app::AndroidSettings().swapchain_prerotate != swapchain_prerotate_) {
         needs_recreate_ = true;

@@ -1,6 +1,8 @@
 package com.scarfacedroid.app;
 
 import android.app.Activity;
+import android.app.GameManager;
+import android.app.GameState;
 import android.content.ContentResolver;
 import android.content.Intent;
 import android.content.IntentFilter;
@@ -79,6 +81,18 @@ public class ScarfaceActivity extends SDLActivity {
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus) {
             applyImmersive();
+            applyGameplayState();
+        }
+    }
+
+    private void applyGameplayState() {
+        if (Build.VERSION.SDK_INT >= 33) {
+            try {
+                GameManager gm = getSystemService(GameManager.class);
+                if (gm != null) {
+                    gm.setGameState(new GameState(false, GameState.MODE_GAMEPLAY_UNINTERRUPTIBLE));
+                }
+            } catch (Throwable ignored) {}
         }
     }
 

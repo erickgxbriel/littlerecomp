@@ -51,7 +51,15 @@ target_compile_options(Scarface_code PRIVATE
     -w
 )
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64")
-    target_compile_options(Scarface_code PRIVATE -fno-sanitize=shadow-call-stack)
+    target_compile_options(Scarface_code PRIVATE
+        -march=armv8-a+crc
+        -moutline-atomics
+        -fno-sanitize=shadow-call-stack
+        $<$<BOOL:${SCARFACE_RELEASE_OPT}>:-flto=thin>
+    )
+    if(SCARFACE_RELEASE_OPT)
+        target_link_options(Scarface_code PRIVATE -flto=thin -fuse-ld=lld -Wl,--thinlto-jobs=all -Wl,-z,max-page-size=16384)
+    endif()
 endif()
 target_link_options(Scarface_code PRIVATE
     -Wl,--allow-shlib-undefined
@@ -237,12 +245,22 @@ if(SCARFACE_BUILD_ANDROID_APP AND ANDROID)
     target_compile_options(main PRIVATE
         $<IF:$<BOOL:${SCARFACE_RELEASE_OPT}>,-O3,-O2>
         $<$<BOOL:${SCARFACE_RELEASE_OPT}>:-DNDEBUG>
+        $<$<BOOL:${SCARFACE_RELEASE_OPT}>:-flto=thin>
+        -march=armv8-a+crc
+        -moutline-atomics
         -fno-strict-aliasing
         -fexceptions
         -frtti
         -fno-sanitize=shadow-call-stack
     )
-    target_link_options(main PRIVATE -Wl,--export-dynamic)
+    target_link_options(main PRIVATE
+        -Wl,--export-dynamic
+        -Wl,-Bsymbolic
+        -Wl,-z,max-page-size=16384
+        $<$<BOOL:${SCARFACE_RELEASE_OPT}>:-flto=thin>
+        $<$<BOOL:${SCARFACE_RELEASE_OPT}>:-fuse-ld=lld>
+        $<$<BOOL:${SCARFACE_RELEASE_OPT}>:-Wl,--thinlto-jobs=all>
+    )
     target_link_libraries(main PRIVATE
         Scarface_code
         SDL3::SDL3-shared

@@ -1,11 +1,13 @@
 #pragma once
 #include <array>
+#include <atomic>
 #include <condition_variable>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <SDL3/SDL.h>
@@ -43,6 +45,8 @@ public:
     bool Suspend();
     bool Resume(SDL_Window* window);
     void NotifyResized();
+    bool IsSuspended() const { return suspended_; }
+    bool NeedsResume() const { return resume_pending_; }
 
     bool RenderFrame(const std::function<void()>& build_imgui, bool ui_active);
     void WaitIdle();
@@ -54,6 +58,7 @@ public:
     void InvalidatePublished();
 
     void SaveCaches();
+    void SaveCachesAsync();
 
     uint32_t FindMemoryType(uint32_t type_bits, VkMemoryPropertyFlags required, VkMemoryPropertyFlags preferred = 0) const;
 
@@ -166,12 +171,15 @@ private:
     VkDescriptorPool imgui_pool_ = VK_NULL_HANDLE;
     bool imgui_initialized_ = false;
     bool suspended_ = false;
+    bool resume_pending_ = false;
     bool needs_recreate_ = false;
     bool swapchain_vsync_ = true;
     VkPresentModeKHR present_mode_ = VK_PRESENT_MODE_FIFO_KHR;
 
     std::string gpu_name_;
     std::string vk_version_;
+    std::thread save_thread_;
+    std::atomic<bool> save_in_flight_{false};
 };
 
 }  // namespace vk

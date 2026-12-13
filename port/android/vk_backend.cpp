@@ -13,6 +13,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include <sys/resource.h>
 #include <unistd.h>
 
 #include "android_adpf.h"
@@ -717,6 +718,7 @@ private:
 
         VkDescriptorSet ubo_set = VK_NULL_HANDLE;
         std::unordered_map<uint64_t, VkDeviceSize> vb_cache;
+        std::unordered_map<uint64_t, VkDeviceSize> ib_cache;
         std::vector<GarbageItem> garbage;
     };
 
@@ -876,6 +878,9 @@ private:
     float bound_bf_[4]{};
     uint32_t bound_sref_ = 0;
     float bound_slope_ = 0.0f;
+    uint32_t bound_vb_count_ = 0;
+    VkBuffer bound_vbs_[16]{};
+    VkDeviceSize bound_vb_offs_[16]{};
 
     std::vector<uint8_t> tex_tmp_;
     std::vector<uint8_t> late_row_tmp_;
@@ -1053,6 +1058,7 @@ void VulkanBackend::InvalidateBoundState() {
     bound_vc_off_ = UINT32_MAX;
     bound_dc_off_ = UINT32_MAX;
     dyn_valid_ = false;
+    bound_vb_count_ = 0;
 }
 
 void VulkanBackend::CollectGarbage(Frame& f) {
@@ -1157,6 +1163,7 @@ void VulkanBackend::BeginCommandBuffer() {
     vkResetCommandPool(dev_, f.pool, 0);
     f.upload_recording = false;
     f.vb_cache.clear();
+    f.ib_cache.clear();
     f.const_used = 0;
     f.stream_used = 0;
 
@@ -1404,6 +1411,7 @@ bool VulkanBackend::Init(uint32_t width, uint32_t height) {
     native_aux_rt_ = app::AndroidSettings().native_aux_rt;
     half_aux_rt_ = app::AndroidSettings().half_aux_rt;
     low_vram_tex_ = app::AndroidSettings().low_vram_tex;
+    setpriority(PRIO_PROCESS, 0, -8);
     adpf::RegisterRenderThread(gettid());
 
     // Probe linear filtering capability for R32F and chosen depth format
@@ -3300,7 +3308,23 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
                 voffs[i] = va.offset;
             }
         }
-        vkCmdBindVertexBuffers(cmd, 0, a.buffer_count, vbufs, voffs);
+        bool vb_changed = (a.buffer_count != bound_vb_count_);
+        if (!vb_changed) {
+            for (uint32_t i = 0; i < a.buffer_count; ++i) {
+                if (vbufs[i] != bound_vbs_[i] || voffs[i] != bound_vb_offs_[i]) {
+                    vb_changed = true;
+                    break;
+                }
+            }
+        }
+        if (vb_changed) {
+            vkCmdBindVertexBuffers(cmd, 0, a.buffer_count, vbufs, voffs);
+            bound_vb_count_ = a.buffer_count;
+            for (uint32_t i = 0; i < a.buffer_count; ++i) {
+                bound_vbs_[i] = vbufs[i];
+                bound_vb_offs_[i] = voffs[i];
+            }
+        }
     }
 
     uint32_t q = kNoQuery;
@@ -3315,9 +3339,30 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
 
     if (a.index_count) {
         uint32_t ibytes = a.index_count * (a.index16 ? 2u : 4u);
-        RingAlloc ia = AllocStream(ibytes, 4);
-        std::memcpy(ia.cpu, a.index_src, ibytes);
-        vkCmdBindIndexBuffer(cmd, ia.buf, ia.offset, a.index16 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32);
+        Frame& cf = CurFrame();
+        VkBuffer ibuf = VK_NULL_HANDLE;
+        VkDeviceSize ioff = 0;
+        if (a.index_src && cf.stream_used + ibytes + 64 <= kStreamRingSize) {
+            uint64_t ih = uint64_t(uintptr_t(a.index_src)) ^ (uint64_t(ibytes) << 33);
+            ih = HashFast64(static_cast<const uint8_t*>(a.index_src), ibytes, ih);
+            auto ibit = cf.ib_cache.find(ih);
+            if (ibit != cf.ib_cache.end()) {
+                ibuf = cf.stream_buf;
+                ioff = ibit->second;
+            } else {
+                RingAlloc ia = AllocStream(ibytes, 4);
+                std::memcpy(ia.cpu, a.index_src, ibytes);
+                if (ia.buf == cf.stream_buf) cf.ib_cache[ih] = ia.offset;
+                ibuf = ia.buf;
+                ioff = ia.offset;
+            }
+        } else {
+            RingAlloc ia = AllocStream(ibytes, 4);
+            if (a.index_src) std::memcpy(ia.cpu, a.index_src, ibytes);
+            ibuf = ia.buf;
+            ioff = ia.offset;
+        }
+        vkCmdBindIndexBuffer(cmd, ibuf, ioff, a.index16 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32);
         vkCmdDrawIndexed(cmd, a.index_count, 1, 0, a.base_vertex, 0);
     } else {
         vkCmdDraw(cmd, a.draw_count, 1, 0, 0);
@@ -3960,10 +4005,10 @@ void VulkanBackend::Present(const Surface& front) {
         fps_t_ = now;
     }
 
-    // Periodically save newly compiled shaders/pipelines to disk after warm-up
-    if ((presents_ - last_cache_save_present_) >= 180 &&
+    // Periodically save newly compiled shaders/pipelines to disk off the render thread (~60s)
+    if ((presents_ - last_cache_save_present_) >= 1800 &&
         (psos_.size() != last_saved_pso_count_ || ctx_->Shaders().ModuleCount() != last_saved_spv_count_)) {
-        ctx_->SaveCaches();
+        ctx_->SaveCachesAsync();
         last_cache_save_present_ = presents_;
         last_saved_pso_count_ = psos_.size();
         last_saved_spv_count_ = ctx_->Shaders().ModuleCount();

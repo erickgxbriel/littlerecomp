@@ -185,8 +185,8 @@ constexpr Entry kTable[int(Str::Count)] = {
      "PT-BR carregado: %d nativas + %d externas | hits mods/: %llu | capturadas: %d"},
 
     // Credits Tab
-    {"LittleRecomp v0.4.0-beta — Native Android ARM64 Port",
-     "LittleRecomp v0.4.0-beta — Port Nativo Android ARM64"},
+    {"LittleRecomp v0.6.0-beta — Native Android ARM64 Port",
+     "LittleRecomp v0.6.0-beta — Port Nativo Android ARM64"},
     {"This project is an Android ARM64 + Vulkan 1.1 TBDR port of the Windows PC recompilation.\n\n"
      "FULL CREDITS TO THE ORIGINAL PC PORT AUTHOR:\n"
      "- efm-games/scarface-recomp: All static recompilation work, Xbox reverse-engineering, game hooks,\n"
